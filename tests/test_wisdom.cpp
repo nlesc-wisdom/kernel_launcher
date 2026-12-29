@@ -118,6 +118,57 @@ not json
     }
 }
 
+TEST_CASE("load_wisdom_config features") {
+    std::string dir = test::make_temp_dir();
+    GPUArch arch;
+    WisdomResult result;
+
+    ConfigSpace space;
+    space.tune("x", {1, 2, 3, 4});
+
+    // Each batch size has a different best configuration. The record for the
+    // smallest batch size has the lowest time.
+    std::string content = R"(
+{"version": "1.0", "objective": "time", "key": "gemm", "tunable_parameters": ["x"]}
+{"config": [1], "problem_size": [256, 256], "features": {"BATCH": 1, "TYPE": "half"}, "time": 1.0, "environment": {"device_name": ""}}
+{"config": [2], "problem_size": [256, 256], "features": {"BATCH": 1024, "TYPE": "half"}, "time": 100.0, "environment": {"device_name": ""}}
+{"config": [3], "problem_size": [4096, 4096], "features": {"BATCH": 64, "TYPE": "half"}, "time": 50.0, "environment": {"device_name": ""}}
+{"config": [4], "problem_size": [256, 256], "features": {"BATCH": 1, "TYPE": "float"}, "time": 2.0, "environment": {"device_name": ""}}
+)";
+    content.erase(0, 1);  // Leading newline
+    write_file(path_join(dir, "gemm.wisdom"), content);
+
+    auto load = [&](int64_t batch, const char* type, int64_t n) {
+        ProblemKey key("gemm", n, n);
+        key.features.add("BATCH", batch);
+        key.features.add("TYPE", type);
+        return load_wisdom_config(dir, arch, space, key, &result);
+    };
+
+    SECTION("exact match") {
+        Config config = load(1024, "half", 256);
+        CHECK(result == WisdomResult::Ok);
+        CHECK(config["x"] == 2);
+    }
+
+    SECTION("nearest numeric feature") {
+        // Not the record for batch size 1, which has the lowest time.
+        CHECK(load(512, "half", 256)["x"] == 2);
+        CHECK(result == WisdomResult::ProblemMismatch);
+        CHECK(load(2, "half", 256)["x"] == 1);
+    }
+
+    SECTION("features before problem size") {
+        CHECK(load(64, "half", 256)["x"] == 3);
+        CHECK(result == WisdomResult::ProblemMismatch);
+    }
+
+    SECTION("other features must be equal") {
+        CHECK(load(1024, "float", 256)["x"] == 4);
+        CHECK(result == WisdomResult::ProblemMismatch);
+    }
+}
+
 TEST_CASE("load_wisdom_config invalid header") {
     std::string dir = test::make_temp_dir();
     GPUArch arch;

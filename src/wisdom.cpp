@@ -388,16 +388,42 @@ static double problem_distance(const WisdomRecord& record, const ProblemKey& pro
     return result;
 }
 
-static int feature_distance(const WisdomRecord& record, const ProblemKey& problem) {
-    int features_incorrect = 0;
+struct FeatureDistance {
+    // Number of features that differ and have no distance, such as strings.
+    int mismatches = 0;
+
+    // Sum of the squared log ratios of the positive numeric features that differ.
+    double distance = 0.0;
+};
+
+static FeatureDistance feature_distance(const WisdomRecord& record, const ProblemKey& problem) {
+    FeatureDistance result;
 
     for (const auto& p : problem.features) {
-        if (record.feature(p.first.get()) != p.second) {
-            features_incorrect++;
+        Primitive value = record.feature(p.first.get());
+
+        if (value == p.second) {
+            continue;
         }
+
+        // A numeric feature, such as a batch size, gets a distance like the
+        // problem size. Otherwise, the record for the smallest value has the
+        // lowest objective and is selected for every missing value.
+        if (value.is_numeric() && p.second.is_numeric()) {
+            double x = value.to_float();
+            double y = p.second.to_float();
+
+            if (x > 0.0 && y > 0.0) {
+                double diff = std::log(x / y);
+                result.distance += diff * diff;
+                continue;
+            }
+        }
+
+        result.mismatches++;
     }
 
-    return features_incorrect;
+    return result;
 }
 
 static int device_distance(const WisdomRecord& record, const GPUArch& arch) {
@@ -435,10 +461,17 @@ Config load_wisdom_config(
     const ProblemKey& problem,
     WisdomResult* result_out) {
     Config best_config = space.default_config();
-    std::tuple<int, double, int, double> best_score = {
+
+    // Device, feature mismatches, feature distance, problem distance, objective.
+    // Features come before the problem size: a record for the same features,
+    // such as the batch size, at another problem size is a better match than
+    // a record for the same problem size with other features.
+    using Score = std::tuple<int, int, double, double, double>;
+    Score best_score = {
+        std::numeric_limits<int>::max(),
         std::numeric_limits<int>::max(),
         std::numeric_limits<double>::max(),
-        std::numeric_limits<int>::max(),
+        std::numeric_limits<double>::max(),
         std::numeric_limits<double>::max()};
 
     // Only set once a record has been accepted, since a file can exist without
@@ -451,39 +484,31 @@ Config load_wisdom_config(
         problem.tuning_key,
         [&](const WisdomRecord& record) {
             found = true;
-            auto [best_d1, best_d2, best_d3, best_d4] = best_score;
 
-            double d1 = device_distance(record, arch);
-            if (d1 > best_d1) {
+            FeatureDistance features = feature_distance(record, problem);
+            Score score = {
+                device_distance(record, arch),
+                features.mismatches,
+                features.distance,
+                problem_distance(record, problem),
+                record.objective()};
+
+            // On a tie, the last record wins.
+            if (best_score < score) {
                 return;
             }
 
-            double d2 = problem_distance(record, problem);
-            if (d1 == best_d1 && d2 > best_d2) {
-                return;
-            }
-
-            double d3 = feature_distance(record, problem);
-            if (d1 == best_d1 && d2 == best_d2 && d3 > best_d3) {
-                return;
-            }
-
-            double d4 = record.objective();
-            if (d1 == best_d1 && d2 == best_d2 && d3 == best_d3 && d4 > best_d4) {
-                return;
-            }
-
-            best_score = std::make_tuple(d1, d2, d3, d4);
+            best_score = score;
             best_config = record.config();
         });
 
-    auto [best_d1, best_d2, best_d3, best_d4] = best_score;
-
     if (!found) {
         *result_out = WisdomResult::NotFound;
-    } else if (best_d1 != 0) {
+    } else if (std::get<0>(best_score) != 0) {
         *result_out = WisdomResult::DeviceMismatch;
-    } else if (best_d2 != 0 || best_d3 != 0) {
+    } else if (
+        std::get<1>(best_score) != 0 || std::get<2>(best_score) != 0
+        || std::get<3>(best_score) != 0) {
         *result_out = WisdomResult::ProblemMismatch;
     } else {
         *result_out = WisdomResult::Ok;
