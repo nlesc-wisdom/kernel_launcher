@@ -7,5 +7,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 ### Added
 ### Changed
+- `load_wisdom_config` compares numeric features, such as a batch size, by a log distance, and ranks features before the problem size.
 ### Removed
 ### Fixed

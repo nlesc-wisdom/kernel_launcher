@@ -74,10 +74,12 @@ enum struct WisdomResult { Ok = 0, ProblemMismatch = 1, DeviceMismatch = 2, NotF
 
 /**
  * Selects the best configuration from the wisdom files for `problem` in the
- * given wisdom directories. Records are ranked by device match, then problem
- * size, then features, and finally by objective. If no record is found, the
- * default configuration of `space` is returned. `result_out` is set to how
- * well the selected record matches.
+ * given wisdom directories. Records are ranked by device match, then features,
+ * then problem size, and finally by objective. Numeric features with positive
+ * values, such as a batch size, and the problem size are compared by the sum
+ * of the squared log ratios. Other features must be equal. If no record is
+ * found, the default configuration of `space` is returned. `result_out` is
+ * set to how well the selected record matches.
  */
 Config load_wisdom_config(
     const std::vector<std::string_view>& wisdom_dirs,
